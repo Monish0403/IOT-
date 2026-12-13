@@ -1,0 +1,145 @@
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <UniversalTelegramBot.h>
+
+// Enter your details between the quotation marks.
+// Use the replacement token from BotFather. Keep it private.
+const char* WIFI_SSID     = "Hi";
+const char* WIFI_PASSWORD = "";
+const char* BOT_TOKEN     = "9146611794:AAElU71RA65AvfQhrHqw4Ig7v9F4O8ChzcM";
+const char* CHAT_ID       = "6633554868";
+// ESP32 wiring
+const int TRIG_PIN   = 5;
+const int ECHO_PIN   = 18;  // HC-SR04 ECHO through a voltage divider
+const int GREEN_LED  = 25;
+const int RED_LED    = 26;
+const int BUZZER_PIN = 27;  // Buzzer module I/O
+
+// Example calibration: 10 cm reads as 90%.
+// For accurate beaker readings, set these to measured empty/full distances.
+const float EMPTY_DISTANCE_CM = 100.0;
+const float FULL_DISTANCE_CM  = 0.0;
+
+const float ALERT_PERCENT = 90.0;
+const unsigned long MEASURE_INTERVAL_MS = 300;
+
+WiFiClientSecure secureClient;
+UniversalTelegramBot bot(BOT_TOKEN, secureClient);
+
+unsigned long lastMeasure = 0;
+bool alertActive = false;
+
+float readDistanceCm() {
+  digitalWrite(TRIG_PIN, LOW);
+  delayMicroseconds(3);
+  digitalWrite(TRIG_PIN, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(TRIG_PIN, LOW);
+
+  // Maximum wait for the echo is 30 ms.
+  unsigned long duration = pulseIn(ECHO_PIN, HIGH, 30000);
+  if (duration == 0) {
+    return -1.0;
+  }
+
+  return duration * 0.0343f / 2.0f;
+}
+
+float calculateWaterPercent(float distanceCm) {
+  float percent =
+      (EMPTY_DISTANCE_CM - distanceCm) * 100.0f /
+      (EMPTY_DISTANCE_CM - FULL_DISTANCE_CM);
+
+  return constrain(percent, 0.0f, 100.0f);
+}
+
+void sendWaterAlert(float distanceCm, float waterPercent) {
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("Alert not sent: Wi-Fi is disconnected.");
+    return;
+  }
+
+  String message = "WATER LEVEL ALERT\nDistance: " +
+                   String(distanceCm, 1) +
+                   " cm\nWater level: " +
+                   String(waterPercent, 0) + "%";
+
+  bool sent = bot.sendMessage(CHAT_ID, message, "");
+  Serial.println(sent ? "Telegram alert sent." : "Telegram send failed.");
+}
+
+void setup() {
+  Serial.begin(115200);
+
+  pinMode(TRIG_PIN, OUTPUT);
+  pinMode(ECHO_PIN, INPUT);
+  pinMode(GREEN_LED, OUTPUT);
+  pinMode(RED_LED, OUTPUT);
+  pinMode(BUZZER_PIN, OUTPUT);
+
+  digitalWrite(TRIG_PIN, LOW);
+  digitalWrite(GREEN_LED, LOW);
+  digitalWrite(RED_LED, LOW);
+  digitalWrite(BUZZER_PIN, LOW);
+
+  // HTTPS setting for this prototype.
+  secureClient.setInsecure();
+
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+
+  Serial.print("Connecting to Wi-Fi");
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+
+  Serial.println();
+  Serial.print("Wi-Fi connected. IP: ");
+  Serial.println(WiFi.localIP());
+  Serial.println("Open Serial Monitor at 115200 baud.");
+}
+
+void loop() {
+  unsigned long now = millis();
+
+  if (now - lastMeasure < MEASURE_INTERVAL_MS) {
+    return;
+  }
+  lastMeasure = now;
+
+  float distanceCm = readDistanceCm();
+
+  if (distanceCm < 0) {
+    Serial.println("No echo. Check sensor wiring and aim.");
+    return;
+  }
+
+  float waterPercent = calculateWaterPercent(distanceCm);
+
+  Serial.print("Distance: ");
+  Serial.print(distanceCm, 1);
+  Serial.print(" cm | Water level: ");
+  Serial.print(waterPercent, 0);
+  Serial.println("%");
+
+  if (waterPercent >= ALERT_PERCENT) {
+    // At 90% or above: red LED and buzzer on; green LED off.
+    digitalWrite(GREEN_LED, LOW);
+    digitalWrite(RED_LED, HIGH);
+    digitalWrite(BUZZER_PIN, HIGH);  // If buzzer is active-low, change HIGH to LOW.
+
+    // Send one alert upon reaching 90%. Rearms after dropping below 90%.
+    if (!alertActive) {
+      sendWaterAlert(distanceCm, waterPercent);
+      alertActive = true;
+    }
+  } else {
+    // Below 90%: buzzer and red LED off; green LED on.
+    digitalWrite(GREEN_LED, HIGH);
+    digitalWrite(RED_LED, LOW);
+    digitalWrite(BUZZER_PIN, LOW);   // If active-low, change LOW to HIGH.
+
+    alertActive = false;
+  }
+}
